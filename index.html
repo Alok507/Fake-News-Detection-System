@@ -1,0 +1,155 @@
+import React, { useEffect, useState } from 'react';
+import { PieChart, Pie, Cell, Tooltip, ResponsiveContainer } from 'recharts';
+import api from '../api/axios';
+import { useAuth } from '../context/AuthContext';
+
+const COLORS = { FAKE: '#F43F5E', REAL: '#34D399' };
+
+const Dashboard = () => {
+  const { user } = useAuth();
+  const [history, setHistory] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [page, setPage] = useState(1);
+  const [pagination, setPagination] = useState({ pages: 1 });
+
+  const fetchHistory = async (p = 1) => {
+    setLoading(true);
+    try {
+      const res = await api.get(`/history?page=${p}&limit=8`);
+      setHistory(res.data.data);
+      setPagination(res.data.pagination);
+    } catch (err) {
+      setError(err.response?.data?.message || 'Failed to load history');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchHistory(page);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [page]);
+
+  const handleDelete = async (id) => {
+    try {
+      await api.delete(`/history/${id}`);
+      setHistory((prev) => prev.filter((h) => h._id !== id));
+    } catch (err) {
+      // silently ignore, could add toast
+    }
+  };
+
+  const fakeCount = history.filter((h) => h.prediction === 'FAKE').length;
+  const realCount = history.filter((h) => h.prediction === 'REAL').length;
+  const pieData = [
+    { name: 'FAKE', value: fakeCount || 0.0001 },
+    { name: 'REAL', value: realCount || 0.0001 },
+  ];
+
+  return (
+    <div className="max-w-6xl mx-auto px-6 py-12">
+      <div className="mb-8">
+        <h1 className="font-display text-3xl font-bold text-white">Welcome back, {user?.name?.split(' ')[0]}</h1>
+        <p className="text-slate-400 mt-1">Here's a summary of your recent verification activity.</p>
+      </div>
+
+      <div className="grid lg:grid-cols-[1fr_260px] gap-8">
+        {/* History table */}
+        <div className="card p-6">
+          <h2 className="font-display text-lg font-semibold text-white mb-4">Search history</h2>
+
+          {loading && <p className="text-slate-400 text-sm">Loading history…</p>}
+          {error && <p className="text-alert text-sm">{error}</p>}
+          {!loading && history.length === 0 && (
+            <p className="text-slate-500 text-sm">No analyses yet — head to Home and analyze your first article.</p>
+          )}
+
+          <div className="space-y-3">
+            {history.map((item) => (
+              <div
+                key={item._id}
+                className="flex items-center justify-between gap-4 rounded-xl border border-base-600/60 bg-base-900/40 px-4 py-3"
+              >
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm text-slate-200 truncate">{item.inputContent}</p>
+                  <p className="text-xs text-slate-500 font-mono mt-1">
+                    {new Date(item.createdAt).toLocaleString()} · {item.inputType.toUpperCase()}
+                  </p>
+                </div>
+                <div className="flex items-center gap-3 shrink-0">
+                  <span
+                    className={`text-xs font-mono font-semibold px-2 py-1 rounded-md border ${
+                      item.prediction === 'FAKE'
+                        ? 'bg-alert/15 text-alert border-alert/40'
+                        : 'bg-verified/15 text-verified border-verified/40'
+                    }`}
+                  >
+                    {item.prediction} · {item.confidence}%
+                  </span>
+                  <button
+                    onClick={() => handleDelete(item._id)}
+                    className="text-slate-500 hover:text-alert transition-colors text-xs"
+                    title="Delete"
+                  >
+                    ✕
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {pagination.pages > 1 && (
+            <div className="flex items-center justify-center gap-3 mt-6">
+              <button
+                disabled={page <= 1}
+                onClick={() => setPage((p) => p - 1)}
+                className="btn-secondary !px-3 !py-1.5 text-sm disabled:opacity-40"
+              >
+                Prev
+              </button>
+              <span className="text-xs text-slate-400 font-mono">
+                Page {page} of {pagination.pages}
+              </span>
+              <button
+                disabled={page >= pagination.pages}
+                onClick={() => setPage((p) => p + 1)}
+                className="btn-secondary !px-3 !py-1.5 text-sm disabled:opacity-40"
+              >
+                Next
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Stats sidebar */}
+        <div className="card p-6 flex flex-col items-center">
+          <h2 className="font-display text-lg font-semibold text-white mb-2 self-start">This page's mix</h2>
+          <ResponsiveContainer width="100%" height={180}>
+            <PieChart>
+              <Pie data={pieData} dataKey="value" innerRadius={45} outerRadius={70} paddingAngle={4}>
+                {pieData.map((entry) => (
+                  <Cell key={entry.name} fill={COLORS[entry.name]} stroke="none" />
+                ))}
+              </Pie>
+              <Tooltip
+                contentStyle={{ background: '#111A2E', border: '1px solid #26344E', borderRadius: 8 }}
+                itemStyle={{ color: '#e2e8f0' }}
+              />
+            </PieChart>
+          </ResponsiveContainer>
+          <div className="flex gap-4 mt-2 text-xs font-mono">
+            <span className="flex items-center gap-1.5 text-alert">
+              <span className="h-2 w-2 rounded-full bg-alert" /> FAKE ({fakeCount})
+            </span>
+            <span className="flex items-center gap-1.5 text-verified">
+              <span className="h-2 w-2 rounded-full bg-verified" /> REAL ({realCount})
+            </span>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export default Dashboard;

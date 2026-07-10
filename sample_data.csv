@@ -1,0 +1,135 @@
+"""
+FastAPI microservice that serves the fake-news classifier.
+
+Run:
+    uvicorn app:app --reload --port 8000
+"""
+import os
+import re
+
+import joblib
+import numpy as np
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field
+
+MODEL_DIR = "model"
+
+app = FastAPI(title="Fake News Detection ML Service", version="1.0.0")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+vectorizer = None
+model = None
+
+# Small curated list of words commonly associated with sensational / fake news framing.
+SENSATIONAL_WORDS = {
+    "shocking", "breaking", "secret", "exposed", "banned", "miracle", "hoax",
+    "conspiracy", "cover-up", "leaked", "terrifying", "unbelievable", "outrage",
+    "scandal", "urgent", "warning", "hidden", "truth", "sheeple", "wake", "elite",
+    "microchip", "cure", "immortal", "aliens", "insider", "anonymous", "refuses",
+}
+
+
+class AnalyzeRequest(BaseModel):
+    text: str = Field(..., min_length=10)
+
+
+def clean_text(text: str) -> str:
+    text = str(text).lower()
+    text = re.sub(r"http\S+|www\.\S+", " ", text)
+    text = re.sub(r"[^a-z\s]", " ", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    return text
+
+
+@app.on_event("startup")
+def load_model():
+    global vectorizer, model
+    vec_path = os.path.join(MODEL_DIR, "vectorizer.pkl")
+    model_path = os.path.join(MODEL_DIR, "model.pkl")
+
+    if not (os.path.exists(vec_path) and os.path.exists(model_path)):
+        raise RuntimeError(
+            "Model artifacts not found. Run `python train_model.py` first to train and save the model."
+        )
+
+    vectorizer = joblib.load(vec_path)
+    model = joblib.load(model_path)
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok", "model_loaded": model is not None}
+
+
+def extract_top_keywords(raw_text: str, vec, clf, top_n: int = 8):
+    """Uses TF-IDF weights x model coefficients to find the words that most
+    influenced this specific prediction (a lightweight explainability layer)."""
+    cleaned = clean_text(raw_text)
+    x = vec.transform([cleaned])
+    feature_names = np.array(vec.get_feature_names_out())
+
+    # Coefficients: positive -> pushes toward class at index 1, negative -> class at index 0
+    coefs = clf.coef_[0]
+    classes = clf.classes_  # e.g. ['FAKE', 'REAL'] sorted alphabetically
+
+    nonzero_idx = x.nonzero()[1]
+    if len(nonzero_idx) == 0:
+        return []
+
+    contributions = []
+    for idx in nonzero_idx:
+        weight = x[0, idx] * coefs[idx]
+        contributions.append((feature_names[idx], weight))
+
+    # Sort by absolute contribution magnitude
+    contributions.sort(key=lambda t: abs(t[1]), reverse=True)
+    return [word for word, _ in contributions[:top_n]]
+
+
+def find_suspicious_words(raw_text: str):
+    words = re.findall(r"[a-zA-Z']+", raw_text.lower())
+    found = [w for w in words if w in SENSATIONAL_WORDS]
+    # de-duplicate while preserving order
+    seen = set()
+    result = []
+    for w in found:
+        if w not in seen:
+            seen.add(w)
+            result.append(w)
+    return result[:10]
+
+
+@app.post("/predict")
+def predict(payload: AnalyzeRequest):
+    if model is None or vectorizer is None:
+        raise HTTPException(status_code=503, detail="Model not loaded")
+
+    cleaned = clean_text(payload.text)
+    if not cleaned:
+        raise HTTPException(status_code=400, detail="Text has no usable content after cleaning")
+
+    vec = vectorizer.transform([cleaned])
+    proba = model.predict_proba(vec)[0]
+    classes = model.classes_
+    pred_idx = int(np.argmax(proba))
+    prediction = classes[pred_idx]
+    confidence = round(float(proba[pred_idx]) * 100, 2)
+
+    top_keywords = extract_top_keywords(payload.text, vectorizer, model)
+    suspicious_words = find_suspicious_words(payload.text)
+
+    return {
+        "prediction": prediction,
+        "confidence": confidence,
+        "probabilities": {cls: round(float(p) * 100, 2) for cls, p in zip(classes, proba)},
+        "top_keywords": top_keywords,
+        "suspicious_words": suspicious_words,
+    }
